@@ -1,0 +1,22 @@
+-- sends array by array - byte by bytes - takes too much time to receive by printer-- 
+[System.IO.File]::ReadAllBytes("D:\INTECH\PLC programs and Backups\Site visits\CMI Machines, Ambattur\TESET_PRN_8.prn") | % { (New-Object System.Net.Sockets.TcpClient("127.0.0.1", 9100)).GetStream().Write($_, 0, $_.Length) }
+
+
+-- instantaneous send prn to printer --
+$filePath = "D:\INTECH\PLC programs and Backups\Site visits\CMI Machines, Ambattur\TESET_PRN_8.prn"
+$printerIP = "127.0.0.1"
+$port = 9100
+
+# Read all bytes once
+$bytes = [System.IO.File]::ReadAllBytes($filePath)
+
+# Open a single TCP connection
+$client = New-Object System.Net.Sockets.TcpClient($printerIP, $port)
+$stream = $client.GetStream()
+
+# Send the entire byte array at once
+$stream.Write($bytes, 0, $bytes.Length)
+
+# Clean up and close connections
+$stream.Close()
+$client.Close()

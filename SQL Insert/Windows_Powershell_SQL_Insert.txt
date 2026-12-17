@@ -1,0 +1,41 @@
+# 1. Define connection details and credentials
+$Server   = "SATHISH_PC\SQLEXPRESS"
+$Database = "JTEKT"
+$Table    = "dbo.Boot_Assy"
+
+# 2. Define the data you want to insert
+$BoxNo    = "VLI002"
+$SerialNo = 100
+$Result   = "OK"
+
+# 3. Create the Connection String
+$ConnString = "Server=$Server;Database=$Database;Integrated Security=True;"
+
+# 4. Open the SQL connection using the built-in .NET type
+$Connection = New-Object System.Data.SqlClient.SqlConnection($ConnString)
+
+try {
+    $Connection.Open()
+    
+    # 5. Formulate the SQL command text with parameters
+    $SqlText = "INSERT INTO $Table (BOX_No, Serial_No, Result) VALUES (@BoxNo, @SerialNo, @Result);"
+    $Command = New-Object System.Data.SqlClient.SqlCommand($SqlText, $Connection)
+
+    # 6. Bind variables safely to the SQL parameters
+    [void]$Command.Parameters.AddWithValue("@BoxNo", $BoxNo)
+    [void]$Command.Parameters.AddWithValue("@SerialNo", $SerialNo)
+    [void]$Command.Parameters.AddWithValue("@Result", $Result)
+
+    # 7. Execute the statement
+    $RowsAffected = $Command.ExecuteNonQuery()
+    Write-Host "Success! Rows inserted: $RowsAffected" -ForegroundColor Green
+}
+catch {
+    Write-Error "Database insertion failed: $_"
+}
+finally {
+    # 8. Always close the connection if it was initialized
+    if ($null -ne $Connection) {
+        $Connection.Close()
+    }
+}

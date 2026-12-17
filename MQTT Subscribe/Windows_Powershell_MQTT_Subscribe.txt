@@ -1,0 +1,245 @@
+
+# ============================================================
+# MQTTnet Subscriber - PowerShell 7
+# Fix: ReadOnlySequence<byte> payload decoding
+# ============================================================
+
+$ErrorActionPreference = "Stop"
+
+$DllPath = "C:\Users\samsa\Downloads\MQTTnet-master\MQTTnet-master\Source\MQTTnet\bin\Debug\net8.0\MQTTnet.dll"
+$Broker = "broker.hivemq.com"
+$Port = 1883
+$Topic = "powershell/mqtt/test"
+$ClientId = "PS7-Subscriber-" + [guid]::NewGuid().ToString("N")
+$Client = $null
+
+try {
+    Write-Host "`nLoading MQTTnet..." -ForegroundColor Cyan
+
+    if (-not (Test-Path $DllPath)) {
+        throw "MQTTnet DLL not found: $DllPath"
+    }
+
+    $null = [System.Reflection.Assembly]::LoadFrom($DllPath)
+    Write-Host "MQTTnet loaded."
+
+    # --------------------------------------------------------
+    # C# callback with correct ReadOnlySequence<byte> handling
+    # --------------------------------------------------------
+
+    $CSharpCode = @'
+using System;
+using System.Text;
+using System.Threading.Tasks;
+using System.Buffers;
+
+public static class MqttPsBridgeV3
+{
+    private static readonly object Sync = new object();
+    private static string LastMessage = null;
+    private static int MessageCount = 0;
+
+    public static int Count
+    {
+        get { lock (Sync) { return MessageCount; } }
+    }
+
+    public static string ReadLatest()
+    {
+        lock (Sync)
+        {
+            string result = LastMessage;
+            LastMessage = null;
+            return result;
+        }
+    }
+
+    public static Task Handle(object eventArgs)
+    {
+        string output;
+
+        try
+        {
+            var eventType = eventArgs.GetType();
+            var messageProperty = eventType.GetProperty("ApplicationMessage");
+
+            if (messageProperty == null)
+                throw new Exception("ApplicationMessage property not found.");
+
+            object message = messageProperty.GetValue(eventArgs);
+
+            if (message == null)
+                throw new Exception("ApplicationMessage is null.");
+
+            Type messageType = message.GetType();
+
+            string topic = Convert.ToString(
+                messageType.GetProperty("Topic").GetValue(message));
+
+            object rawPayload =
+                messageType.GetProperty("Payload").GetValue(message);
+
+            string payload;
+
+            if (rawPayload is ReadOnlySequence<byte>)
+            {
+                ReadOnlySequence<byte> sequence =
+                    (ReadOnlySequence<byte>)rawPayload;
+
+                byte[] bytes = sequence.ToArray();
+                payload = Encoding.UTF8.GetString(bytes);
+            }
+            else if (rawPayload is byte[])
+            {
+                payload = Encoding.UTF8.GetString((byte[])rawPayload);
+            }
+            else
+            {
+                throw new Exception(
+                    "Unsupported payload type: " +
+                    (rawPayload == null
+                        ? "<null>"
+                        : rawPayload.GetType().FullName));
+            }
+
+            output =
+                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") +
+                " | Topic: " + topic +
+                " | Payload: " + payload;
+        }
+        catch (Exception ex)
+        {
+            output = "CALLBACK ERROR: " + ex.ToString();
+        }
+
+        lock (Sync)
+        {
+            LastMessage = output;
+            MessageCount++;
+        }
+
+        return Task.CompletedTask;
+    }
+}
+'@
+
+    Write-Host "Compiling C# callback..."
+    Add-Type -TypeDefinition $CSharpCode
+    Write-Host "C# callback compiled." -ForegroundColor Green
+
+    # --------------------------------------------------------
+    # Create MQTT client and register callback
+    # --------------------------------------------------------
+
+    $Factory = [MQTTnet.MqttClientFactory]::new()
+    $Client = $Factory.CreateMqttClient()
+
+    $DelegateType = [System.Func[
+        MQTTnet.MqttApplicationMessageReceivedEventArgs,
+        System.Threading.Tasks.Task
+    ]]
+
+    $Method = [MqttPsBridgeV3].GetMethod("Handle")
+    $Handler = [System.Delegate]::CreateDelegate(
+        $DelegateType, $Method)
+
+    $Client.add_ApplicationMessageReceivedAsync($Handler)
+
+    Write-Host "Callback registered."
+
+    # --------------------------------------------------------
+    # Connect to HiveMQ
+    # --------------------------------------------------------
+
+    $Options = [MQTTnet.MqttClientOptionsBuilder]::new().
+        WithTcpServer($Broker, $Port).
+        WithClientId($ClientId).
+        Build()
+
+    Write-Host "`nConnecting to $Broker`:$Port ..."
+
+    $null = $Client.ConnectAsync(
+        $Options,
+        [System.Threading.CancellationToken]::None
+    ).GetAwaiter().GetResult()
+
+    Write-Host "Connected successfully!" -ForegroundColor Green
+    Write-Host "Client ID: $ClientId"
+
+    # --------------------------------------------------------
+    # Subscribe to topic
+    # --------------------------------------------------------
+
+    $SubscribeOptions =
+        [MQTTnet.MqttClientSubscribeOptionsBuilder]::new().
+        WithTopicFilter(
+            [System.Action[MQTTnet.MqttTopicFilterBuilder]] {
+                param($Builder)
+                $null = $Builder.WithTopic($Topic)
+            }
+        ).Build()
+
+    Write-Host "`nSubscribing to: $Topic"
+
+    $SubscribeResult = $Client.SubscribeAsync(
+        $SubscribeOptions,
+        [System.Threading.CancellationToken]::None
+    ).GetAwaiter().GetResult()
+
+    foreach ($Item in $SubscribeResult.Items) {
+        Write-Host "Subscription result: $($Item.ResultCode)"
+    }
+
+    Write-Host "`nWaiting for MQTT messages..." -ForegroundColor Cyan
+    Write-Host "Publish a new message from Node-RED."
+    Write-Host "Press Ctrl+C to stop.`n"
+
+    # --------------------------------------------------------
+    # Display messages on the PowerShell main thread
+    # --------------------------------------------------------
+
+    $LastSeenCount = [MqttPsBridgeV3]::Count
+
+    while ($true) {
+        $CurrentCount = [MqttPsBridgeV3]::Count
+
+        if ($CurrentCount -ne $LastSeenCount) {
+            $Line = [MqttPsBridgeV3]::ReadLatest()
+
+            if ($Line) {
+                Write-Host $Line -ForegroundColor Yellow
+            }
+
+            $LastSeenCount = $CurrentCount
+        }
+
+        Start-Sleep -Milliseconds 100
+    }
+}
+catch {
+    Write-Host "`nERROR:" -ForegroundColor Red
+    Write-Host ($_ | Out-String) -ForegroundColor Red
+}
+finally {
+    if ($null -ne $Client) {
+        try {
+            if ($Client.IsConnected) {
+                $DisconnectOptions =
+                    [MQTTnet.MqttClientDisconnectOptionsBuilder]::new().Build()
+
+                $Client.DisconnectAsync(
+                    $DisconnectOptions,
+                    [System.Threading.CancellationToken]::None
+                ).GetAwaiter().GetResult()
+            }
+        }
+        catch {
+            Write-Host "Disconnect message: $($_.Exception.Message)"
+        }
+
+        try {
+            $Client.Dispose()
+        }
+        catch {}
+    }
+}

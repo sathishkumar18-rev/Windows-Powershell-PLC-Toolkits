@@ -1,0 +1,122 @@
+# --- Configuration ---
+$PlcIp   = "192.168.1.10"
+$Port    = 9600            # Default FINS Port
+$PlcNode = 10              # Last octet of PLC IP or custom FINS node
+
+try {
+    # 1. Open Connection
+    Write-Host "Connecting to Omron PLC at $PlcIp..." -ForegroundColor Cyan
+    $Client = New-Object System.Net.Sockets.TcpClient($PlcIp, $Port)
+    $Stream = $Client.GetStream()
+
+    # ==========================================
+    # STEP 1: FINS/TCP Node Address Exchange (Handshake)
+    # ==========================================
+    # Send: 'F','I','N','S', Length(12), Command(0), Error(0), Client Node(0=Auto)
+    [byte[]]$HandshakeFrame = 0x46, 0x49, 0x4E, 0x53,  0x00, 0x00, 0x00, 0x0C,  0x00, 0x00, 0x00, 0x00,  0x00, 0x00, 0x00, 0x00
+    $Stream.Write($HandshakeFrame, 0, $HandshakeFrame.Length)
+
+    # Read Handshake Response (24 Bytes expected)
+    [byte[]]$Response = New-Object byte[] 24
+    $BytesRead = $Stream.Read($Response, 0, $Response.Length)
+
+    # Extract PC and PLC nodes assigned by the PLC
+    $PcNode  = $Response[19]  # Byte 19 is Client Node Address
+    $PlcNode = $Response[23]  # Byte 23 is Server Node Address
+    Write-Host "Handshake Success. Assigned PC Node: $PcNode | PLC Node: $PlcNode" -ForegroundColor Green
+
+    # ==========================================
+    # STEP 2: FINS Memory Area Read (Read 2 Words from DM0)
+    # ==========================================
+    Write-Host "`nSending MEMORY AREA READ (DM0, 2 Words)..." -ForegroundColor Cyan
+    
+    # FINS/TCP Header + FINS Frame Layout
+    [byte[]]$ReadFrame = @(
+        0x46, 0x49, 0x4E, 0x53,          # "FINS"
+        0x00, 0x00, 0x00, 0x1A,          # Length: 26 bytes remaining (0x1A)
+        0x00, 0x00, 0x00, 0x02,          # TCP Command: Send Frame
+        0x00, 0x00, 0x00, 0x00,          # TCP Error Code
+        # --- FINS Frame Start ---
+        0x80,                            # ICF (Response required)
+        0x00,                            # RSV (Reserved)
+        0x02,                            # GCT (Gateway Count)
+        0x00,                            # DNA (Destination Network: Local)
+        $PlcNode,                        # DA1 (Destination Node)
+        0x00,                            # DA2 (Destination Unit: CPU)
+        0x00,                            # SNA (Source Network: Local)
+        $PcNode,                         # SA1 (Source Node - from handshake)
+        0x00,                            # SA2 (Source Unit: PC Process)
+        0x41,                            # SID (Service ID - arbitrary tracker)
+        0x01, 0x01,                      # MRC/SRC: Memory Area Read (01 01)
+        0x82,                            # Variable Type: DM Area (0x82)
+        0x00, 0x00, 0x00,                # Beginning Address: DM0000 (3 bytes)
+        0x00,                            # Bit Position (Always 00 for Word read)
+        0x00, 0x02                       # Number of Elements: 2 Words (Big-Endian)
+    )
+
+    $Stream.Write($ReadFrame, 0, $ReadFrame.Length)
+    
+    # Read Read-Response (14 bytes FINS/TCP + 14 bytes FINS Header/Status + 4 bytes payload data = 32 bytes)
+    [byte[]]$ReadResponse = New-Object byte[] 64
+    $BytesRead = $Stream.Read($ReadResponse, 0, $ReadResponse.Length)
+
+    # Verify FINS Main/Sub End Code (Bytes 28 & 29 should be 0x00, 0x00 for success)
+    if ($ReadResponse[28] -eq 0 -and $ReadResponse[29] -eq 0) {
+        # Word values are returned at the end of the FINS frame (Bytes 30,31 for DM0 and 32,33 for DM1)
+        $DM0 = [bitconverter]::ToUInt16(@($ReadResponse[31], $ReadResponse[30]), 0) # Flip bytes for little-endian PC
+        $DM1 = [bitconverter]::ToUInt16(@($ReadResponse[33], $ReadResponse[32]), 0)
+        Write-Host "Read Successful! DM0 = $DM0, DM1 = $DM1" -ForegroundColor Green
+    } else {
+        Write-Warning ("PLC returned FINS Error Code: " + "{0:X2}{1:X2}" -f $ReadResponse[28], $ReadResponse[29])
+    }
+
+    # ==========================================
+    # STEP 3: FINS Memory Area Write (Write value 1234 to DM0)
+    # ==========================================
+    $WriteValue = 1234 # 0x04D2 in hex
+    Write-Host "`nSending MEMORY AREA WRITE (Write $WriteValue to DM0)..." -ForegroundColor Cyan
+
+    [byte[]]$WriteFrame = @(
+        0x46, 0x49, 0x4E, 0x53,          # "FINS"
+        0x00, 0x00, 0x00, 0x1C,          # Length: 28 bytes remaining (0x1C)
+        0x00, 0x00, 0x00, 0x02,          # TCP Command: Send Frame
+        0x00, 0x00, 0x00, 0x00,          # TCP Error Code
+        # --- FINS Frame Start ---
+        0x80,                            # ICF
+        0x00,                            # RSV
+        0x02,                            # GCT
+        0x00,                            # DNA
+        $PlcNode,                        # DA1
+        0x00,                            # DA2
+        0x00,                            # SNA
+        $PcNode,                         # SA1
+        0x00,                            # SA2
+        0x42,                            # SID
+        0x01, 0x02,                      # MRC/SRC: Memory Area Write (01 02)
+        0x82,                            # Variable Type: DM Area (0x82)
+        0x00, 0x00, 0x00,                # Beginning Address: DM0000
+        0x00,                            # Bit Position
+        0x00, 0x01,                      # Number of Elements: 1 Word
+        0x04, 0xD2                       # Data Payload: 1234 in Big-Endian (0x04, 0xD2)
+    )
+
+    $Stream.Write($WriteFrame, 0, $WriteFrame.Length)
+
+    # Read Write-Response (Typically 30 bytes)
+    [byte[]]$WriteResponse = New-Object byte[] 64
+    $BytesRead = $Stream.Read($WriteResponse, 0, $WriteResponse.Length)
+
+    if ($WriteResponse[28] -eq 0 -and $WriteResponse[29] -eq 0) {
+        Write-Host "Write Successful! Value $WriteValue stored into DM0." -ForegroundColor Green
+    } else {
+        Write-Warning ("PLC returned FINS Write Error: " + "{0:X2}{1:X2}" -f $WriteResponse[28], $WriteResponse[29])
+    }
+
+} catch {
+    Write-Error "Communication failed: $_"
+} finally {
+    # Clean up resources safely
+    if ($Stream) { $Stream.Close(); $Stream.Dispose() }
+    if ($Client) { $Client.Close(); $Client.Dispose() }
+    Write-Host "Connection closed." -ForegroundColor Gray
+}

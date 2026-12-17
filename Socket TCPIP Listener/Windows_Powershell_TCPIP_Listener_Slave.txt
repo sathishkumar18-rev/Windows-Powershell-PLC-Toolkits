@@ -1,0 +1,31 @@
+$Port = 1065
+$IPAddress = [System.Net.IPAddress]::Any
+
+# Set up endpoint and start listening
+$Endpoint = New-Object System.Net.IPEndPoint($IPAddress, $Port)
+$Listener = New-Object System.Net.Sockets.TcpListener $Endpoint
+$Listener.Start()
+
+Write-Host "Listening for incoming TCP connections on port $Port..." -ForegroundColor Cyan
+
+try {
+    # Blocks script execution here until a client connects
+    $Client = $Listener.AcceptTcpClient()
+    Write-Host "Client connected from $($Client.Client.RemoteEndPoint)" -ForegroundColor Green
+    
+    # Read the data stream
+    $Stream = $Client.GetStream()
+    $Buffer = New-Object System.Byte[] 1024
+    
+    while (($Count = $Stream.Read($Buffer, 0, $Buffer.Length)) -ne 0) {
+        $Text = [System.Text.Encoding]::ASCII.GetString($Buffer, 0, $Count)
+        Write-Output $Text
+    }
+}
+finally {
+    # Ensure clean up so the port isn't locked up
+    if ($Stream) { $Stream.Close() }
+    if ($Client) { $Client.Close() }
+    $Listener.Stop()
+    Write-Host "Listener stopped." -ForegroundColor Yellow
+}

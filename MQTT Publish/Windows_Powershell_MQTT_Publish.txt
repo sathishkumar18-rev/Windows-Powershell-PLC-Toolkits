@@ -1,0 +1,129 @@
+# ============================================================
+# PowerShell 7.6.6 - MQTT Publisher using MQTTnet
+# Broker: HiveMQ Public Broker
+# ============================================================
+
+$ErrorActionPreference = "Stop"
+
+# 1. Configuration
+$BrokerAddress = "broker.hivemq.com"
+$BrokerPort    = 1883
+$Topic         = "powershell/mqtt/test"
+
+$DllPath = "C:\Users\samsa\Downloads\MQTTnet-master\MQTTnet-master\Source\MQTTnet\bin\Debug\net8.0\MQTTnet.dll"
+
+$client = $null
+$connected = $false
+
+try {
+    # 2. Validate DLL path
+    if (-not (Test-Path $DllPath)) {
+        throw "MQTTnet DLL not found: $DllPath"
+    }
+
+    # 3. Load MQTTnet assembly
+    Write-Host "`nLoading MQTTnet..." -ForegroundColor Cyan
+
+    $null = [System.Reflection.Assembly]::LoadFrom($DllPath)
+
+    # 4. Create MQTT client
+    $factory = [MQTTnet.MqttClientFactory]::new()
+    $client  = $factory.CreateMqttClient()
+
+    # 5. Configure connection
+    $clientId = "PS7-" + [guid]::NewGuid().ToString("N")
+
+    $options = [MQTTnet.MqttClientOptionsBuilder]::new().
+        WithTcpServer($BrokerAddress, $BrokerPort).
+        WithClientId($clientId).
+        Build()
+
+    # 6. Connect to broker
+    Write-Host "Connecting to $BrokerAddress`:$BrokerPort ..."
+
+    $connectResult = $client.ConnectAsync(
+        $options,
+        [System.Threading.CancellationToken]::None
+    ).GetAwaiter().GetResult()
+
+    if (-not $client.IsConnected) {
+        throw "MQTT connection failed."
+    }
+
+    $connected = $true
+
+    Write-Host "Connected successfully!" -ForegroundColor Green
+    Write-Host "Client ID: $clientId"
+
+    # 7. Create message
+    $payload = "Hello from PowerShell! The time is $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+
+    $message = [MQTTnet.MqttApplicationMessageBuilder]::new().
+        WithTopic($Topic).
+        WithPayload($payload).
+        Build()
+
+    # 8. Publish message
+    Write-Host "`nPublishing MQTT message..." -ForegroundColor Yellow
+
+    $publishResult = $client.PublishAsync(
+        $message,
+        [System.Threading.CancellationToken]::None
+    ).GetAwaiter().GetResult()
+
+    if (-not $publishResult.IsSuccess) {
+        throw "MQTT publish was not successful."
+    }
+
+    Write-Host "`nMessage published successfully!" -ForegroundColor Green
+    Write-Host "Broker  : $BrokerAddress"
+    Write-Host "Topic   : $Topic"
+    Write-Host "Payload : $payload"
+    Write-Host "Status  : $($publishResult.ReasonCode)"
+
+}
+catch {
+    Write-Host "`nMQTT ERROR:" -ForegroundColor Red
+    Write-Host $_.Exception.ToString()
+}
+finally {
+    # 9. Clean disconnect
+    if ($null -ne $client) {
+        if ($client.IsConnected) {
+            try {
+                $disconnectOptions = [MQTTnet.MqttClientDisconnectOptionsBuilder]::new().Build()
+
+                $null = $client.DisconnectAsync(
+                    $disconnectOptions,
+                    [System.Threading.CancellationToken]::None
+                ).GetAwaiter().GetResult()
+
+                Write-Host "`nDisconnected cleanly." -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "Disconnect failed: $($_.Exception.Message)"
+            }
+        }
+
+        $client.Dispose()
+    }
+
+    Write-Host "MQTT publisher finished."
+}
+
+
+Loading MQTTnet...
+Connecting to broker.hivemq.com:1883 ...
+Connected successfully!
+Client ID: PS7-596324d65b8847cd9b58febb2c2dd755
+
+Publishing MQTT message...
+
+Message published successfully!
+Broker  : broker.hivemq.com
+Topic   : powershell/mqtt/test
+Payload : Hello from PowerShell! The time is 2026-10-28 19:33:37
+Status  : Success
+
+Disconnected cleanly.
+MQTT publisher finished.

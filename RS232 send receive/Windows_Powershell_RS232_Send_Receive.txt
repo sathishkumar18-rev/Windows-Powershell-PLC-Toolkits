@@ -1,0 +1,44 @@
+-- RS232 COMMUNCATION TESTING FROM PC TO ANYOTHER DEVICe
+# for cotinous read
+
+Write-Host "Select Serial Port"
+$portName = "COM7"
+Write-Host "Using $portName..."
+
+$port= new-Object System.IO.Ports.SerialPort $portName, 9600, "Even", 7, "One"
+$port.Open()
+
+Write-Output $port
+
+for(;;)
+{
+    if ($port.IsOpen)
+    {
+        $data = $port.ReadLine()
+        Write-Output $data
+    }
+}
+
+////////////////////////////////////////////////////////////
+
+
+# send data to device from pc
+# 1. Define configuration variables
+$portName = "COM3"
+$baudRate = 9600
+
+# 2. Create the SerialPort object 
+# Parameters: PortName, BaudRate, Parity, DataBits, StopBits
+$port = New-Object System.IO.Ports.SerialPort $portName, $baudRate, None, 8, one
+
+# 3. Open the connection
+$port.Open()
+
+# 4. Send the data
+# WriteLine appends a newline character to the end of your string
+$port.WriteLine("Hello RS232 Device")
+
+# 5. Clean up and close the port
+$port.Close()
+
+

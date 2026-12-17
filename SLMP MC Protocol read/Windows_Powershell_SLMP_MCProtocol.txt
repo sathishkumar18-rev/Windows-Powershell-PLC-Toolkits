@@ -1,0 +1,125 @@
+# --- Configuration ---
+$PlcIp = "192.168.3.250"   # Change to your PLC's IP Address
+$PlcPort = 5000            # Default SLMP binary port is usually 5000 or 5007
+
+function Send-SlmpFrame {
+    param (
+        [byte[]]$Frame
+    )
+    
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $client.Connect($PlcIp, $PlcPort)
+        $stream = $client.GetStream()
+        
+        # Send Request
+        $stream.Write($Frame, 0, $Frame.Length)
+        
+        # Read Response Header & Data
+        $buffer = New-Object byte[] 4096
+        $bytesRead = $stream.Read($buffer, 0, $buffer.Length)
+        
+        $response = New-Object byte[] $bytesRead
+        [Array]::Copy($buffer, $response, $bytesRead)
+        
+        return $response
+    }
+    catch {
+        Write-Error "Connection failed: $_"
+    }
+    finally {
+        if ($stream) { $stream.Close() }
+        if ($client) { $client.Close() }
+    }
+}
+
+function Read-SlmpRegisters {
+    param (
+        [int]$StartAddress,
+        [int]$Count
+    )
+    
+    # Base 3E Frame header + Fixed Destination Settings
+    # Subheader: 0x50, 0x00 | Network: 0x00 | PC: 0xFF | Destination Module: 0xFF, 0x03 | Station: 0x00
+    [byte[]]$header = @(0x50, 0x00, 0x00, 0xFF, 0xFF, 0x03, 0x00)
+    
+    # Request Data Length (12 bytes from Monitoring timer to End of parameters)
+    [byte[]]$dataLength = @(0x0C, 0x00) 
+    
+    # Monitoring timer (0x0010 = 4 seconds timeout)
+    [byte[]]$timer = @(0x10, 0x00)
+    
+    # Command: 0x0401 (Batch Read) | Subcommand: 0x0001 (Word units)
+    [byte[]]$command = @(0x01, 0x04, 0x01, 0x00)
+    
+    # Device Code (D Register is 0xA8)
+    # Target address parsed to 3-byte Little Endian
+    $addrBytes = [BitConverter]::GetBytes($StartAddress)[0..2]
+    [byte[]]$deviceInfo = @($addrBytes[0], $addrBytes[1], $addrBytes[2], 0xA8)
+    
+    # Number of points to read (2 bytes)
+    [byte[]]$points = [BitConverter]::GetBytes([int16]$Count)
+    
+    # Assemble complete request frame
+    [byte[]]$requestFrame = $header + $dataLength + $timer + $command + $deviceInfo + $points
+    
+    $response = Send-SlmpFrame -Frame $requestFrame
+    
+    if ($null -eq $response -or $response.Length -lt 11) {
+        Write-Host "Invalid or empty response." -ForegroundColor Red
+        return
+    }
+    
+    # Check End Code (Bytes 9 and 10 should be 0x00 0x00 for success)
+    $endCode = [BitConverter]::ToUInt16($response, 9)
+    if ($endCode -ne 0) {
+        Write-Host ("PLC returned error code: 0x{0:X4}" -f $endCode) -ForegroundColor Red
+        return
+    }
+    
+    # Parse Word Data (2 bytes per word starting at byte index 11)
+    $values = @()
+    for ($i = 11; $i -lt $response.Length; $i += 2) {
+        $values += [BitConverter]::ToInt16($response, $i)
+    }
+    return $values
+}
+
+function Write-SlmpRegisters {
+    param (
+        [int]$StartAddress,
+        [int16[]]$Values
+    )
+    
+    $count = $Values.Length
+    $dataLengthValue = 12 + ($count * 2) # 12 bytes structure + payload bytes
+    
+    [byte[]]$header = @(0x50, 0x00, 0x00, 0xFF, 0xFF, 0x03, 0x00)
+    [byte[]]$dataLength = [BitConverter]::GetBytes([int16]$dataLengthValue)
+    [byte[]]$timer = @(0x10, 0x00)
+    
+    # Command: 0x1401 (Batch Write) | Subcommand: 0x0001 (Word units)
+    [byte[]]$command = @(0x01, 0x14, 0x01, 0x00)
+    
+    $addrBytes = [BitConverter]::GetBytes($StartAddress)[0..2]
+    [byte[]]$deviceInfo = @($addrBytes[0], $addrBytes[1], $addrBytes[2], 0xA8)
+    [byte[]]$points = [BitConverter]::GetBytes([int16]$count)
+    
+    # Convert payload short integers to byte array
+    [byte[]]$payload = @()
+    foreach ($val in $Values) {
+        $payload += [BitConverter]::GetBytes($val)
+    }
+    
+    [byte[]]$requestFrame = $header + $dataLength + $timer + $command + $deviceInfo + $points + $payload
+    
+    $response = Send-SlmpFrame -Frame $requestFrame
+    
+    if ($null -eq $response -or $response.Length -lt 11) {
+        return $false
+    }
+    
+    # Validate successful write
+    $endCode = [BitConverter]::ToUInt16($response, 9)
+    return ($endCode -eq 0)
+}

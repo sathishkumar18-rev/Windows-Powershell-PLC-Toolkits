@@ -1,0 +1,43 @@
+# 1. Define connection details and credentials
+$Server   = "SATHISH_PC\SQLEXPRESS"
+$Database = "JTEKT"
+$Table    = "dbo.Boot_Assy"
+
+# 2. Create the Connection String
+$ConnString = "Server=$Server;Database=$Database;Integrated Security=True;"
+
+# 3. Formulate the SQL select query (Example: fetching the row we just inserted)
+$SqlText = "SELECT BOX_No, Serial_No, Result FROM $Table WHERE BOX_No = @BoxNo;"
+
+# 4. Set up the connection and command objects
+$Connection = New-Object System.Data.SqlClient.SqlConnection($ConnString)
+$Command    = New-Object System.Data.SqlClient.SqlCommand($SqlText, $Connection)
+
+# 5. Bind variables safely to the SQL parameters
+$BoxNo = "VLI002"
+[void]$Command.Parameters.AddWithValue("@BoxNo", $BoxNo)
+
+try {
+    # 6. Use a DataAdapter to execute the query and fill a DataTable
+    $DataAdapter = New-Object System.Data.SqlClient.SqlDataAdapter($Command)
+    $DataTable   = New-Object System.Data.DataTable
+    
+    [void]$DataAdapter.Fill($DataTable)
+
+    # 7. Output the results cleanly to the console
+    if ($DataTable.Rows.Count -gt 0) {
+        Write-Host "Found $($DataTable.Rows.Count) record(s):" -ForegroundColor Green
+        $DataTable | Out-String | Write-Host
+    } else {
+        Write-Host "No records found matching BoxNo: $BoxNo" -ForegroundColor Yellow
+    }
+}
+catch {
+    Write-Error "Database query failed: $_"
+}
+finally {
+    # 8. Clean up and close connection
+    if ($null -ne $Connection) {
+        $Connection.Close()
+    }
+}
